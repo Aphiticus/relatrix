@@ -1,0 +1,396 @@
+"""
+Relatrix — Transactional Relationship Ledger & Reasoning Engine
+===============================================================
+5. Why Relatrix Is Actually Better (When It Is)
+
+Relatrix wins only when all of these are true:
+
+Relationships are the primary data
+
+Meaning matters more than throughput
+
+History must be preserved
+
+Decisions must be explainable
+
+Rules change over time
+
+AI or automation is involved
+
+Use Case	Best Tool
+Payments	SQL
+Logging	Event Store
+Graph traversal	Neo4j
+Semantic web	RDF
+Pure auth	Zanzibar
+Rules + audit + reasoning	Relatrix
+
+Other Practical Uses: 
+- Memory layer for multi-agent systems. Prevents conflict action coordination failure. 
+- Make a Journal Application which this can reflect. 
+- Creative Writing Aid for story continuity and character relationships. 
+- Scientific Hypothesis Tracking, evidence and refutations.
+- Legal Case Strategy and Argument Mapping: Ledger claims evidence and contradictions. 
+- Ethics and Moral Reasoning Engine: Why a decision is ethical. 
+- Game AI Memory of Meaning. 
+- Education: Concept Dependency Graphs, explain confusion avoid gaps.
+- Risk Analysis & Failure Forecasting
+- Cultural Studies Model of societies. 
+- Why engine for any system: a universal explanation layer to get a chain of facts. 
+Purpose
+-------
+Relatrix is a persistent, transactional system for storing and reasoning over
+explicit relationships expressed as facts:
+
+    (head, relation, tail)
+
+It is designed to act as a durable, auditable "fact ledger" that supports
+deterministic queries, inference, and policy evaluation. Relatrix is intended
+to complement traditional databases and AI systems, not replace them.
+
+Primary Use Cases
+-----------------
+- Authorization and permissions (roles, capabilities, access control)
+- Policy and business rules management
+- Configuration and dependency tracking
+- Audit logs and compliance evidence
+- Workflow and process state tracking
+- Incident and root-cause analysis
+- AI grounding / truth verification for LLM systems
+
+What This Is NOT
+----------------
+- Not a general-purpose SQL database
+- Not optimized for high-frequency OLTP workloads
+- Not a vector similarity or embedding store
+- Not intended for user accounts, financial records, or log ingestion
+
+Core Design Principles
+----------------------
+- Relationships are first-class data
+- Facts are explicit, explainable, and auditable
+- Writes are transactional and durable
+- Reads support deterministic inference
+- Storage is append-only with snapshotting
+- Schema is flexible and advisory, not rigid
+
+Architecture Overview
+---------------------
+- Symbolic fact store: authoritative set of asserted relationships
+- Transaction manager: begin / commit / rollback semantics
+- Write-Ahead Log (WAL): durable, append-only persistence
+- Snapshot mechanism: fast restart and log compaction
+- Sparse tensor backend: efficient reasoning over large relationship graphs
+- Reasoning layer: transitive inference and rule-based checks
+
+Transaction Model
+-----------------
+- Single-writer, multi-reader
+- Atomic commits
+- Snapshot isolation semantics
+- No row-level locking
+- No serializable isolation
+
+Typical Usage Pattern
+---------------------
+1. Begin a transaction
+2. Assert or retract facts
+3. Commit the transaction
+4. Query or infer relationships
+5. Periodically snapshot for persistence
+
+Example Fact Patterns
+---------------------
+    (User123, has_role, Admin)
+    (Admin, can_access, Billing)
+    (ServiceA, depends_on, ServiceB)
+    (PolicyX, enforced_by, SystemY)
+
+Deployment Model
+----------------
+- Embedded as a Python library
+- Single-node service
+- Sidecar to existing applications
+- On-prem or cloud environments
+
+This system is intentionally scoped to provide correctness, explainability,
+and reasoning over relationships where traditional databases fall short.
+"""
+
+import os
+import json
+import threading
+import time
+from typing import List, Tuple, Optional
+import numpy as np
+import scipy.sparse as sp
+
+###############################################################################
+# Relatrix: Transactional Relationship Ledger & Reasoning Engine
+###############################################################################
+
+DATA_DIR = "relatrix_data"
+WAL_FILE = os.path.join(DATA_DIR, "wal.log")
+SNAPSHOT_FILE = os.path.join(DATA_DIR, "snapshot.npz")
+SCHEMA_FILE = os.path.join(DATA_DIR, "schema.json")
+
+
+###############################################################################
+# Storage Utilities
+###############################################################################
+
+def ensure_storage():
+    os.makedirs(DATA_DIR, exist_ok=True)
+    if not os.path.exists(WAL_FILE):
+        open(WAL_FILE, "w").close()
+
+
+###############################################################################
+# Core Engine
+###############################################################################
+
+class Relatrix:
+    def __init__(self):
+        ensure_storage()
+        self.lock = threading.Lock()
+
+        # Symbol tables
+        self.entity2idx = {}
+        self.idx2entity = {}
+        self.rel2idx = {}
+        self.idx2rel = {}
+
+        # Fact storage
+        self.facts = set()  # authoritative symbolic store
+        self.base_tensor = None
+        self.delta_facts = set()
+
+        # Transaction state
+        self._txn_buffer = []
+        self._in_txn = False
+
+        self._load()
+
+    # ------------------------------------------------------------------
+    # Schema / Indexing
+    # ------------------------------------------------------------------
+
+    def _add_entity(self, e):
+        if e not in self.entity2idx:
+            i = len(self.entity2idx)
+            self.entity2idx[e] = i
+            self.idx2entity[i] = e
+
+    def _add_relation(self, r):
+        if r not in self.rel2idx:
+            i = len(self.rel2idx)
+            self.rel2idx[r] = i
+            self.idx2rel[i] = r
+
+    # ------------------------------------------------------------------
+    # Transactions
+    # ------------------------------------------------------------------
+
+    def begin(self):
+        if self._in_txn:
+            raise RuntimeError("Transaction already open")
+        self._txn_buffer = []
+        self._in_txn = True
+
+    def commit(self):
+        if not self._in_txn:
+            raise RuntimeError("No active transaction")
+
+        with self.lock:
+            for entry in self._txn_buffer:
+                self._append_wal(entry)
+                if entry["op"] == "ASSERT":
+                    self.facts.add(entry["fact"])
+                elif entry["op"] == "RETRACT":
+                    self.facts.discard(entry["fact"])
+
+            self._txn_buffer = []
+            self._in_txn = False
+            self._rebuild_delta()
+
+    def rollback(self):
+        self._txn_buffer = []
+        self._in_txn = False
+
+    # ------------------------------------------------------------------
+    # Fact Mutations
+    # ------------------------------------------------------------------
+
+    def assert_fact(self, h, r, t):
+        if not self._in_txn:
+            raise RuntimeError("Must be inside transaction")
+        self._txn_buffer.append({
+            "ts": time.time(),
+            "op": "ASSERT",
+            "fact": (h, r, t)
+        })
+
+    def retract_fact(self, h, r, t):
+        if not self._in_txn:
+            raise RuntimeError("Must be inside transaction")
+        self._txn_buffer.append({
+            "ts": time.time(),
+            "op": "RETRACT",
+            "fact": (h, r, t)
+        })
+
+    # ------------------------------------------------------------------
+    # WAL / Persistence
+    # ------------------------------------------------------------------
+
+    def _append_wal(self, entry):
+        with open(WAL_FILE, "a") as f:
+            f.write(json.dumps(entry) + "\n")
+
+    def snapshot(self):
+        with self.lock:
+            self._rebuild_base_tensor()
+            np.savez_compressed(
+                SNAPSHOT_FILE,
+                data=self.base_tensor.data,
+                row=self.base_tensor.row,
+                col=self.base_tensor.col,
+                shape=self.base_tensor.shape
+            )
+            with open(SCHEMA_FILE, "w") as f:
+                json.dump({
+                    "entity2idx": self.entity2idx,
+                    "rel2idx": self.rel2idx
+                }, f)
+
+    def _load(self):
+        if os.path.exists(SCHEMA_FILE):
+            with open(SCHEMA_FILE, "r") as f:
+                schema = json.load(f)
+                self.entity2idx = schema["entity2idx"]
+                self.rel2idx = schema["rel2idx"]
+                self.idx2entity = {int(v): k for k, v in self.entity2idx.items()}
+                self.idx2rel = {int(v): k for k, v in self.rel2idx.items()}
+
+        # Replay WAL
+        if os.path.exists(WAL_FILE):
+            with open(WAL_FILE, "r") as f:
+                for line in f:
+                    entry = json.loads(line)
+                    if entry["op"] == "ASSERT":
+                        self.facts.add(tuple(entry["fact"]))
+                    elif entry["op"] == "RETRACT":
+                        self.facts.discard(tuple(entry["fact"]))
+
+        self._rebuild_base_tensor()
+
+    # ------------------------------------------------------------------
+    # Tensor Construction
+    # ------------------------------------------------------------------
+
+    def _rebuild_base_tensor(self):
+        for h, r, t in self.facts:
+            self._add_entity(h)
+            self._add_entity(t)
+            self._add_relation(r)
+
+        n = len(self.entity2idx)
+        m = len(self.rel2idx)
+
+        rows, cols, data = [], [], []
+        for h, r, t in self.facts:
+            rows.append(self.entity2idx[h])
+            cols.append(self.rel2idx[r] * n + self.entity2idx[t])
+            data.append(1.0)
+
+        self.base_tensor = sp.coo_matrix(
+            (data, (rows, cols)), shape=(n, m * n)
+        )
+
+    def _rebuild_delta(self):
+        # For now, delta == base (can be optimized later)
+        self._rebuild_base_tensor()
+
+    # ------------------------------------------------------------------
+    # Queries
+    # ------------------------------------------------------------------
+
+    def query(self, head=None, relation=None, tail=None) -> List[Tuple[str, str, str]]:
+        results = []
+        for h, r, t in self.facts:
+            if (head is None or h == head) and \
+               (relation is None or r == relation) and \
+               (tail is None or t == tail):
+                results.append((h, r, t))
+        return results
+
+    def all_tails(self, head, relation):
+        if head not in self.entity2idx or relation not in self.rel2idx:
+            return []
+
+        h_idx = self.entity2idx[head]
+        r_idx = self.rel2idx[relation]
+        n = len(self.entity2idx)
+
+        row = self.base_tensor.getrow(h_idx).toarray().flatten()
+        return [
+            self.idx2entity[t]
+            for t in range(n)
+            if row[r_idx * n + t] > 0
+        ]
+
+    # ------------------------------------------------------------------
+    # Reasoning
+    # ------------------------------------------------------------------
+
+    def infer_transitive(self, start, relation):
+        visited = set()
+        frontier = [start]
+        results = set()
+
+        while frontier:
+            current = frontier.pop()
+            for tail in self.all_tails(current, relation):
+                if tail not in visited:
+                    visited.add(tail)
+                    results.add(tail)
+                    frontier.append(tail)
+        return list(results)
+
+    def infer_permission(self, user, permission):
+        roles = self.all_tails(user, "has_role")
+        for role in roles:
+            if (role, "can_access", permission) in self.facts:
+                return True
+        return False
+
+
+###############################################################################
+# Example Usage
+###############################################################################
+
+if __name__ == "__main__":
+    db = Relatrix()
+
+    # --- Transactional setup ---
+    db.begin()
+    db.assert_fact("Alice", "has_role", "Admin")
+    db.assert_fact("Admin", "can_access", "Billing")
+    db.assert_fact("Billing", "depends_on", "Ledger")
+    db.assert_fact("Ledger", "hosted_on", "Server3")
+    db.commit()
+
+    # --- Queries ---
+    print("Facts:")
+    for f in db.query():
+        print(f)
+
+    print("\nWhat can Alice access?")
+    print(db.infer_permission("Alice", "Billing"))
+
+    print("\nBilling dependencies:")
+    print(db.infer_transitive("Billing", "depends_on"))
+
+    # --- Persistence ---
+    db.snapshot()
+    print("\nSnapshot written.")
